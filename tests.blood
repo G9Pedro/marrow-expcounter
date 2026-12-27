@@ -1,0 +1,146 @@
+namespace expcounter
+
+/// A survival player with `level` and `progress` on a 427 by 240 screen.
+priv fn world(level: i32, progress: f32) -> std.sync.Shared<std.sync.Mutex<marrow.SimState>> {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    let _ = marrow.sim_add_player(s, 0u32, 0i32, marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    experience(s, level, progress)
+    mode(s, marrow.GAME_MODE_SURVIVAL, ai.ENTITY_NULL)
+    s
+}
+
+priv fn experience(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, level: i32, progress: f32) {
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        st.players[0u64].xp_level = level
+        st.players[0u64].xp_progress = progress
+    })
+}
+
+priv fn mode(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>, game_mode: u8, vehicle: ai.EntityId) {
+    let v: marrow.PlayerVitals = marrow.player_vitals_empty()
+    v.health = 20.0f32
+    v.game_mode = game_mode
+    v.vehicle = vehicle
+    marrow.sim_set_player_vitals(s, 0u32, .Some(v))
+}
+
+/// One frame with every HUD phase. Returns what was drawn as `text rgba;`.
+priv fn frame(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) -> str needs { marrow.Core, marrow.Ui, marrow.WorldRead, marrow.Save } {
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+        st.glyphs.clear()
+    })
+    for p in 0u8..marrow.HUD_PHASE_COUNT {
+        marrow.sim_set_hud_phase_context(s, .Some(marrow.hud_phase_context_empty(p)))
+        on_hud_phase()
+    }
+    marrow.sim_set_hud_phase_context(s, .None)
+    std.sync.Shared.with_mutex<marrow.SimState, str>(s, |mut st: marrow.SimState| -> str {
+        let out: str = ""
+        for i in 0u64..st.glyphs.len() {
+            out.push("${st.glyphs[i].content} ${st.glyphs[i].rgba};")
+        }
+        out
+    })
+}
+
+/// `yellow` is upstream's 16776960, opaque.
+priv const YELLOW: str = "4294902015"
+
+test "both counters show, once a frame, in yellow" {
+    let s = world(17i32, 0.5f32)
+    defer marrow.sim_close(move s)
+    provide { marrow.SimHost(s) } {
+        // Level 17 needs 47 points, and half of that rounds to 24. It takes 394 to get there.
+        assert frame(s) == "24/47 $YELLOW;418 $YELLOW;"
+        on_shutdown()
+    }
+}
+
+test "a whole point is not lost to rounding" {
+    let s = world(30i32, 57.0f32 / 112.0f32)
+    defer marrow.sim_close(move s)
+    provide { marrow.SimHost(s) } {
+        for points in 0i32..112i32 {
+            experience(s, 30i32, points.to_f32() / 112.0f32)
+            assert frame(s) == "$points/112 $YELLOW;${1395i32 + points} $YELLOW;"
+        }
+        on_shutdown()
+    }
+}
+
+test "the points per level are Minecraft's at every step of the table" {
+    let needed: [i64; 6] = [points_needed(0i32), points_needed(14i32), points_needed(15i32), points_needed(29i32), points_needed(30i32), points_needed(31i32)]
+    assert needed[0u64] == 7i64 && needed[1u64] == 35i64 && needed[2u64] == 37i64 && needed[3u64] == 107i64 && needed[4u64] == 112i64 && needed[5u64] == 121i64
+    let total: i64 = 0i64
+    for level in 0i32..60i32 {
+        assert points_at(level) == total
+        total += points_needed(level)
+    }
+}
+
+test "the counters sit where upstream puts them and follow the options" {
+    let s = world(0i32, 0.0f32)
+    defer marrow.sim_close(move s)
+    provide { marrow.SimHost(s) } {
+        let _ = frame(s)
+        let (vw, vh) = marrow.Ui.viewport()
+        let width: f32 = marrow.Ui.measure_text("0/7", 0u8, 1.0f32, marrow.GLYPH_FLAG_SHADOW)
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+            assert st.glyphs[0u64].x == std.f32.floor((vw - width) / 2.0f32) - 50.0f32
+            assert st.glyphs[0u64].y == vh - 30.0f32
+            assert st.glyphs[0u64].flags == marrow.GLYPH_FLAG_SHADOW
+        })
+        marrow.Save.cfg_set("show_next_level", "false")
+        marrow.Save.cfg_set("color_total", "255")
+        marrow.Save.cfg_set("position_y_total", "44")
+        on_config_reload()
+        assert frame(s) == "0 65535;"
+        std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| {
+            assert st.glyphs[0u64].y == vh - 44.0f32
+        })
+        marrow.Save.cfg_set("show_total", "false")
+        on_config_reload()
+        assert frame(s) == ""
+        on_shutdown()
+    }
+}
+
+test "no counters without experience or behind a jump bar" {
+    let s = world(5i32, 0.0f32)
+    defer marrow.sim_close(move s)
+    provide { marrow.SimHost(s) } {
+        mode(s, marrow.GAME_MODE_CREATIVE, ai.ENTITY_NULL)
+        assert frame(s) == ""
+        mode(s, marrow.GAME_MODE_SPECTATOR, ai.ENTITY_NULL)
+        assert frame(s) == ""
+        let horse: ai.EntityId = marrow.sim_add_entity(s, "minecraft:horse", 0i32, marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }, 0.7f32, 1.6f32, 20.0f32)
+        mode(s, marrow.GAME_MODE_ADVENTURE, horse)
+        assert frame(s) == ""
+        let boat: ai.EntityId = marrow.sim_add_entity(s, "minecraft:oak_boat", 0i32, marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }, 0.7f32, 0.5f32, 20.0f32)
+        mode(s, marrow.GAME_MODE_ADVENTURE, boat)
+        assert frame(s) != ""
+        on_shutdown()
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn quiet_frame() needs { marrow.Core, marrow.Ui, marrow.WorldRead, marrow.Save } {
+    on_hud_phase()
+}
+
+test "a frame with the same experience allocates nothing" {
+    let s = world(40i32, 0.25f32)
+    defer marrow.sim_close(move s)
+    provide { marrow.SimHost(s) } {
+        marrow.sim_set_hud_phase_context(s, .Some(marrow.hud_phase_context_empty(marrow.HUD_PHASE_POST_HOTBAR_DECORATIONS)))
+        quiet_first()
+        marrow.sim_record_draws(s, false)
+        for _ in 0u64..10u64 { quiet_frame() }
+        assert marrow.sim_draw_count(s) == 20u64
+        on_shutdown()
+    }
+}
+
+priv fn quiet_first() needs { marrow.Core, marrow.Ui, marrow.WorldRead, marrow.Save } {
+    on_hud_phase()
+}

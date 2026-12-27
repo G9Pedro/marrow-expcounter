@@ -1,0 +1,167 @@
+namespace expcounter
+
+// The experience points towards the next level and the total, above the experience bar.
+// Written new in Blood after the behaviour of Mars-The-Planet/EXP-Counter (MIT).
+
+priv const PREFIX: str = "expcounter.deimosconfig."
+
+priv fn color_field(key: str) -> content.CfgField {
+    content.CfgField.int(key, 0i64, 16777215i64, 16776960i64).with_label("$PREFIX$key")
+}
+
+priv fn place_field(key: str, value: i64) -> content.CfgField {
+    content.CfgField.int(key, -10000i64, 10000i64, value).with_label("$PREFIX$key")
+}
+
+/// Upstream's options. All of them belong to the player.
+pub fn config_schema() -> content.CfgSchema {
+    let s: content.CfgSchema = content.CfgSchema.for_mod("expcounter")
+    s.add(content.CfgField.flag("show_next_level", true).with_label("${PREFIX}show_next_level"))
+    s.add(content.CfgField.flag("show_total", true).with_label("${PREFIX}show_total"))
+    s.add(color_field("color_next_level"))
+    s.add(color_field("color_total"))
+    s.add(place_field("position_off_centre_next_level", -50i64))
+    s.add(place_field("position_y_next_level", 30i64))
+    s.add(place_field("position_off_centre_total", 50i64))
+    s.add(place_field("position_y_total", 30i64))
+    move s
+}
+
+/// One of the two counters: whether it is shown, its `0xRRGGBBAA` colour and its place.
+@derive(Copy)
+pub struct Spot {
+    pub shown: bool
+    pub rgba: u32
+    pub off_centre: i32
+    pub from_bottom: i32
+}
+
+/// The options and the two texts. A text is built only when the experience changes.
+pub struct State {
+    pub next_spot: Spot
+    pub total_spot: Spot
+    pub level: i32
+    pub progress: f32
+    pub next: str
+    pub total: str
+    pub next_width: f32
+    pub total_width: f32
+}
+
+priv fn number(key: str, fallback: i32) -> i32 needs { marrow.Save } {
+    std.num.clamp(marrow.cfg_f32(key, fallback.to_f32()), -10000.0f32, 16777215.0f32).to_i32()
+}
+
+priv fn spot(show: str, color: str, x: str, x_default: i32, y: str) -> Spot needs { marrow.Save } {
+    let rgb: u32 = std.num.clamp(number(color, 16776960i32), 0i32, 16777215i32).to_u32()
+    Spot {
+        shown: marrow.cfg_bool(show, true),
+        rgba: (rgb << 8u32) | 0xFFu32,
+        off_centre: number(x, x_default),
+        from_bottom: number(y, 30i32),
+    }
+}
+
+priv fn load() -> State needs { marrow.Save } {
+    State {
+        next_spot: spot("show_next_level", "color_next_level", "position_off_centre_next_level", -50i32, "position_y_next_level"),
+        total_spot: spot("show_total", "color_total", "position_off_centre_total", 50i32, "position_y_total"),
+        level: -1i32, progress: 0.0f32, next: "", total: "", next_width: 0.0f32, total_width: 0.0f32,
+    }
+}
+
+/// Points from `level` to the next one, as Minecraft counts them.
+pub fn points_needed(level: i32) -> i64 {
+    let l: i64 = level.to_i64()
+    if l >= 30i64 {
+        112i64 + (l - 30i64) * 9i64
+    } else if l >= 15i64 {
+        37i64 + (l - 15i64) * 5i64
+    } else {
+        7i64 + l * 2i64
+    }
+}
+
+/// All points it takes to reach `level` from nothing.
+pub fn points_at(level: i32) -> i64 {
+    let l: i64 = level.to_i64()
+    if l <= 16i64 {
+        l * l + 6i64 * l
+    } else if l <= 31i64 {
+        (5i64 * l * l - 81i64 * l + 720i64) / 2i64
+    } else {
+        (9i64 * l * l - 325i64 * l + 4440i64) / 2i64
+    }
+}
+
+priv fn refresh(mut st: State, level: i32, progress: f32) needs { marrow.Ui } {
+    st.level = level
+    st.progress = progress
+    let needed: i64 = points_needed(level)
+    // Minecraft keeps the progress as a fraction, which is often a hair under the whole point.
+    let points: i64 = std.f32.round(progress * needed.to_f32()).to_i64()
+    st.next = "$points/$needed"
+    st.total = "${points_at(level) + points}"
+    st.next_width = marrow.Ui.measure_text(st.next, 0u8, 1.0f32, marrow.GLYPH_FLAG_SHADOW)
+    st.total_width = marrow.Ui.measure_text(st.total, 0u8, 1.0f32, marrow.GLYPH_FLAG_SHADOW)
+}
+
+priv fn draw(id: str, text: str, width: f32, at: Spot, view_width: f32, view_height: f32) needs { marrow.Ui } {
+    if !at.shown {
+        return
+    }
+    let x: f32 = std.f32.floor((view_width - width) / 2.0f32) + at.off_centre.to_f32()
+    let y: f32 = view_height - at.from_bottom.to_f32()
+    marrow.Ui.glyph_run(id, text, x, y, 0u8, 1.0f32, at.rgba, marrow.GLYPH_FLAG_SHADOW)
+}
+
+/// A mount that can jump shows its jump bar where the experience bar was.
+priv fn jump_bar(vehicle: ai.EntityId) -> bool needs { marrow.WorldRead } {
+    if vehicle.bits == 0u64 {
+        return false
+    }
+    let .Some(info) = marrow.WorldRead.entity_get(vehicle) else { return false }
+    for id in ["minecraft:horse", "minecraft:donkey", "minecraft:mule", "minecraft:skeleton_horse",
+        "minecraft:zombie_horse", "minecraft:camel", "minecraft:camel_husk", "minecraft:nautilus",
+        "minecraft:zombie_nautilus"] {
+        if info.type_hash == marrow.channel_hash(id) {
+            return true
+        }
+    }
+    false
+}
+
+/// Draws the counters right after Minecraft's own bars, so that screens cover them.
+pub fn on_hud_phase() needs { marrow.Core, marrow.Ui, marrow.WorldRead, marrow.Save } {
+    let .Some(ctx) = marrow.Ui.hud_phase_context() else { return }
+    if ctx.phase != marrow.HUD_PHASE_POST_HOTBAR_DECORATIONS {
+        return
+    }
+    let .Some(player) = marrow.WorldRead.player_vitals(marrow.LOCAL_PLAYER_ID) else { return }
+    // Only Survival and Adventure have experience.
+    if player.game_mode != marrow.GAME_MODE_SURVIVAL && player.game_mode != marrow.GAME_MODE_ADVENTURE {
+        return
+    }
+    if jump_bar(player.vehicle) {
+        return
+    }
+    let .Some(lease) = marrow.state_claim<std.Box<State>>(|| std.Box.new<State>(load())) else { return }
+    defer marrow.state_release<std.Box<State>>(move lease)
+    let slot: [State] = std.Box.view_of_mut<State>(mut lease.value)
+    let (level, progress, _) = marrow.WorldRead.player_xp(marrow.LOCAL_PLAYER_ID)
+    if level != slot[0u64].level || progress != slot[0u64].progress {
+        refresh(mut slot[0u64], level, progress)
+    }
+    let (view_width, view_height) = marrow.Ui.viewport()
+    draw("expcounter.next", slot[0u64].next, slot[0u64].next_width, slot[0u64].next_spot, view_width, view_height)
+    draw("expcounter.total", slot[0u64].total, slot[0u64].total_width, slot[0u64].total_spot, view_width, view_height)
+}
+
+/// A changed option counts at once.
+pub fn on_config_reload() needs { marrow.Core } {
+    marrow.state_drop<std.Box<State>>()
+}
+
+pub fn on_shutdown() needs { marrow.Core } {
+    marrow.state_drop<std.Box<State>>()
+}

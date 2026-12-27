@@ -1,0 +1,22 @@
+// Unofficial Marrow port of Mars-The-Planet/EXP-Counter (MIT).
+// Not made by, endorsed by, or affiliated with the upstream authors.
+Mod {
+    id: "expcounter"
+    name: "EXP Counter (Unofficial Marrow Port)"
+    version: "0.0.1"
+    description: "Your experience points towards the next level and in total, above the experience bar. Unofficial Marrow port of EXP Counter."
+    side: .Client
+    sdk: "^0.3.18"
+    mc: ["26.4.1"]
+    license: "MIT"
+    authors: ["G9Pedro", "Mars (upstream)"]
+    repo: "https://github.com/G9Pedro/marrow-expcounter"
+    homepage: "https://github.com/G9Pedro/marrow-expcounter"
+    issues: "https://github.com/G9Pedro/marrow-expcounter/issues"
+    icon: "assets/expcounter/icon.png"
+    caps: [.WorldRead, .Hud, .Assets, .Save]
+    hooks: [.HudPhase, .ConfigReload, .Shutdown]
+    has_config_screen: true
+    client_config: ["show_next_level", "show_total", "color_next_level", "color_total", "position_off_centre_next_level", "position_y_next_level", "position_off_centre_total", "position_y_total"]
+    deps: []
+}
